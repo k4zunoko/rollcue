@@ -14,7 +14,7 @@ import (
 
 func Command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, name, args...)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	c.Cancel = func() error {
 		err := syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
@@ -47,6 +47,7 @@ func (w *Limited) Write(p []byte) (int, error) {
 	w.B = append(w.B, p...)
 	return n, nil
 }
+
 func Output(ctx context.Context, name string, args ...string) ([]byte, error) {
 	w := Limited{Max: 1 << 20}
 	c := Command(ctx, name, args...)

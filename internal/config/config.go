@@ -29,21 +29,26 @@ func base(env, fallback string) string {
 	}
 	return fallback
 }
+
 func Runtime() string {
 	if d := os.Getenv("XDG_RUNTIME_DIR"); d != "" {
 		return filepath.Join(d, "rollcue")
 	}
 	return filepath.Join(os.TempDir(), "rollcue-"+strconv.Itoa(os.Getuid()))
 }
+
 func Data() string {
 	return filepath.Join(base("XDG_DATA_HOME", filepath.Join(os.Getenv("HOME"), ".local/share")), "rollcue")
 }
+
 func Cache() string {
 	return filepath.Join(base("XDG_CACHE_HOME", filepath.Join(os.Getenv("HOME"), ".cache")), "rollcue")
 }
+
 func Path() string {
 	return filepath.Join(base("XDG_CONFIG_HOME", filepath.Join(os.Getenv("HOME"), ".config")), "rollcue/config.json")
 }
+
 func Load(path string) (Config, error) {
 	c := Config{Node: "node"}
 	f, err := os.Open(path)
@@ -61,6 +66,7 @@ func Load(path string) (Config, error) {
 	}
 	return c, nil
 }
+
 func Private(dir string) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("private directory must be absolute")

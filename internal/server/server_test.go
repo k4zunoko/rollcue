@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
 )
 
 func TestResolveYouTube(t *testing.T) {
@@ -32,6 +33,7 @@ func TestResolveYouTube(t *testing.T) {
 		}
 	}
 }
+
 func call(t *testing.T, client *http.Client, route, body, host, origin, login string) (int, string) {
 	t.Helper()
 	method := "GET"
@@ -57,11 +59,13 @@ func call(t *testing.T, client *http.Client, route, body, host, origin, login st
 	}
 	return res.StatusCode, string(b)
 }
+
 func unixClient(file string) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", file)
 	}}, Timeout: 4 * time.Second}
 }
+
 func TestServeScopesEventsAndRestart(t *testing.T) { // Keep sockaddr_un paths short, including on CI.
 	d, err := os.MkdirTemp("", "rollcue-test-")
 	if err != nil {

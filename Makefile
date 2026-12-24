@@ -1,6 +1,6 @@
 BINARY := rollcue
 PKG := ./cmd/rollcue
-VERSION ?= 0.0.1-dev
+VERSION ?= 0.1.0-dev
 
 .PHONY: build test clean
 

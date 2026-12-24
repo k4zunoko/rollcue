@@ -40,6 +40,18 @@ func TestStageUsesCheckedRegularFile(t *testing.T) {
 	if _, err = Stage(t.Context(), root, "clip.mp4", t.TempDir()); err == nil {
 		t.Fatal("replaced file accepted")
 	}
+	if err = root.Remove("clip.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if err = root.WriteFile("notes.txt", []byte("notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = root.Symlink("notes.txt", "clip.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Stage(t.Context(), root, "clip.mp4", t.TempDir()); err == nil {
+		t.Fatal("in-root symlink accepted")
+	}
 	if files, err := List(root); err != nil || len(files) != 0 {
 		t.Fatal(files, err)
 	}

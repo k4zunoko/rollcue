@@ -4,16 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/library"
-	"github.com/k4zunoko/rollcue/web"
 	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/library"
+	"github.com/k4zunoko/rollcue/web"
 )
 
 func webHandler(e *engine.Engine, dry bool, root *os.Root, c config.Config) (http.Handler, error) {
@@ -63,6 +64,7 @@ func webHandler(e *engine.Engine, dry bool, root *os.Root, c config.Config) (htt
 		m.ServeHTTP(w, r)
 	}), nil
 }
+
 func events(e *engine.Engine) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

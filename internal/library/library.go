@@ -4,13 +4,14 @@ package library
 import (
 	"context"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"golang.org/x/sys/unix"
 )
 
 var ErrFile = errors.New("not a library media file")
@@ -25,6 +26,7 @@ func Valid(name string) bool {
 	}
 	return false
 }
+
 func Check(root *os.Root, name string) error {
 	if root == nil || !Valid(name) {
 		return ErrFile
@@ -35,6 +37,7 @@ func Check(root *os.Root, name string) error {
 	}
 	return nil
 }
+
 func List(root *os.Root) ([]string, error) {
 	files := []string{}
 	if root == nil {
@@ -58,10 +61,17 @@ func Stage(ctx context.Context, root *os.Root, name, dir string) (string, error)
 	if root == nil || !Valid(name) {
 		return "", ErrFile
 	}
-	src, err := root.OpenFile(name, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	// Use openat directly: os.Root normally resolves even in-root symlinks.
+	parent, err := root.Open(".")
 	if err != nil {
 		return "", ErrFile
 	}
+	defer parent.Close()
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return "", ErrFile
+	}
+	src := os.NewFile(uintptr(fd), name)
 	defer src.Close()
 	st, err := src.Stat()
 	if err != nil || !st.Mode().IsRegular() {

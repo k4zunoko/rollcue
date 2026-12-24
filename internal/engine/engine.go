@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -18,11 +19,13 @@ type Item struct {
 	Stage    string  `json:"stage"`
 	Duration float64 `json:"duration_s,omitempty"`
 }
+
 type Asset struct {
 	Path, Title string
 	Duration    float64
 	Release     func()
 }
+
 type Backend interface {
 	Prepare(context.Context, Source) (*Asset, error)
 	// Play is serialized with Close. A nil asset means black/silent keepalive.
@@ -30,17 +33,19 @@ type Backend interface {
 	Close()
 }
 
-var ErrDisconnected = errors.New("receiver disconnected; queue stopped")
+var ErrDisconnected = errors.New("receiver connection or authentication lost; queue stopped")
 
 type Failure struct {
 	Time   time.Time `json:"time"`
 	Title  string    `json:"title"`
 	Reason string    `json:"reason"`
 }
+
 type Saved struct {
 	Locked   bool      `json:"locked"`
 	Failures []Failure `json:"recent_failures,omitempty"`
 }
+
 type Snapshot struct {
 	Saved
 	State      string  `json:"state"`
@@ -53,6 +58,7 @@ type Snapshot struct {
 	SenderPID  int64   `json:"sender_pid,omitempty"`
 	StoreError bool    `json:"store_error,omitempty"`
 }
+
 type Command struct {
 	Op     string `json:"op"`
 	Source string `json:"source,omitempty"`
@@ -60,32 +66,38 @@ type Command struct {
 	To     int    `json:"to,omitempty"`
 	Value  string `json:"value,omitempty"`
 }
+
 type request struct {
 	cmd   Command
 	src   Source
 	reply chan response
 }
+
 type response struct {
 	changed <-chan struct{}
 	s       Snapshot
 	err     error
 }
+
 type Engine struct {
 	requests chan request
 	done     chan struct{}
 }
+
 type Options struct {
 	File        string
 	Dry         bool
 	Idle, Retry time.Duration
 	Mode        string
 }
+
 type entry struct {
 	Item
 	source Source
 	asset  *Asset
 	tries  int
 }
+
 type job struct {
 	t        *entry
 	cancel   context.CancelFunc
@@ -105,6 +117,7 @@ type event struct {
 	a   *Asset
 	err error
 }
+
 type loop struct {
 	Backend
 	Options
@@ -140,6 +153,7 @@ func New(ctx context.Context, b Backend, o Options) (*Engine, error) {
 	go l.run(ctx, e)
 	return e, nil
 }
+
 func (e *Engine) Done() <-chan struct{} { return e.done }
 func (e *Engine) Do(ctx context.Context, c Command, src Source) (Snapshot, error) {
 	a, err := e.query(ctx, c, src)
@@ -151,6 +165,7 @@ func (e *Engine) Observe(ctx context.Context) (Snapshot, <-chan struct{}, error)
 	a, err := e.query(ctx, Command{Op: "status"}, Source{})
 	return a.s, a.changed, err
 }
+
 func (e *Engine) query(ctx context.Context, c Command, src Source) (response, error) {
 	r := request{c, src, make(chan response, 1)}
 	select {
@@ -167,6 +182,7 @@ func (e *Engine) query(ctx context.Context, c Command, src Source) (response, er
 		return response{}, ctx.Err()
 	}
 }
+
 func (l *loop) save() error {
 	b, err := json.Marshal(l.Saved)
 	if err != nil {
@@ -187,8 +203,17 @@ func (l *loop) save() error {
 	if ce != nil {
 		return ce
 	}
-	return os.Rename(f.Name(), l.File)
+	if err = os.Rename(f.Name(), l.File); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(l.File))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
+
 func (l *loop) fail(t *entry, err error) {
 	title := "Output"
 	if t != nil {
@@ -200,12 +225,14 @@ func (l *loop) fail(t *entry, err error) {
 	}
 	l.storeError = l.save() != nil
 }
+
 func (l *loop) head() *entry {
 	if len(l.q) == 0 {
 		return nil
 	}
 	return l.q[0]
 }
+
 func (l *loop) release(t *entry) {
 	if t == nil || l.out != nil && l.out.t == t {
 		return
@@ -220,9 +247,10 @@ func (l *loop) release(t *entry) {
 		t.asset = nil
 	}
 }
+
 func (l *loop) drop(i int) {
 	t := l.q[i]
-	l.q = append(l.q[:i], l.q[i+1:]...)
+	l.q = slices.Delete(l.q, i, i+1)
 	if l.prep != nil && l.prep.t == t {
 		l.prep.stop()
 	}
@@ -234,6 +262,7 @@ func (l *loop) drop(i int) {
 	}
 	l.release(t)
 }
+
 func (l *loop) stop() {
 	for len(l.q) > 0 {
 		l.drop(len(l.q) - 1)
@@ -241,6 +270,7 @@ func (l *loop) stop() {
 	l.out.stop()
 	l.closing = true
 }
+
 func (l *loop) apply(c Command, src Source) error {
 	switch c.Op {
 	case "status":
@@ -262,7 +292,7 @@ func (l *loop) apply(c Command, src Source) error {
 		l.next++
 		title := filepath.Base(src.Value)
 		if src.Kind == "youtube" {
-			title = "YouTube · " + src.Value[len(src.Value)-11:]
+			title = "YouTube"
 		}
 		l.q = append(l.q, &entry{Item: Item{ID: l.next, Title: title, Stage: "queued"}, source: src})
 	case "skip":
@@ -289,7 +319,7 @@ func (l *loop) apply(c Command, src Source) error {
 				return errors.New("destination outside pending queue")
 			}
 			t := l.q[i]
-			l.q = append(l.q[:i], l.q[i+1:]...)
+			l.q = slices.Delete(l.q, i, i+1)
 			l.q = append(l.q, nil)
 			copy(l.q[c.To+1:], l.q[c.To:])
 			l.q[c.To] = t
@@ -331,6 +361,7 @@ func (l *loop) apply(c Command, src Source) error {
 	}
 	return nil
 }
+
 func (l *loop) start(ctx context.Context, kind string, t *entry) *job {
 	ctx, cancel := context.WithCancel(ctx)
 	j := &job{t: t, cancel: cancel, kind: kind}
@@ -353,6 +384,7 @@ func (l *loop) start(ctx context.Context, kind string, t *entry) *job {
 	}()
 	return j
 }
+
 func (l *loop) tick(ctx context.Context) {
 	now := time.Now()
 	head := l.head()
@@ -425,6 +457,7 @@ func (l *loop) tick(ctx context.Context) {
 		l.out = l.start(ctx, "fill", nil)
 	}
 }
+
 func (l *loop) finish(ev event) {
 	j := ev.j
 	j.cancel()
@@ -500,6 +533,7 @@ func (l *loop) finish(ev event) {
 		}
 	}
 }
+
 func (l *loop) snap() Snapshot {
 	s := Snapshot{Saved: l.Saved, Dry: l.Dry, Mode: l.mode, State: "idle", Pending: []Item{}, StoreError: l.storeError}
 	if b, ok := l.Backend.(interface{ Stats() (int64, int64) }); ok {
@@ -528,6 +562,7 @@ func (l *loop) snap() Snapshot {
 	}
 	return s
 }
+
 func (l *loop) run(ctx context.Context, e *Engine) {
 	defer close(e.done)
 	timer := time.NewTicker(100 * time.Millisecond)

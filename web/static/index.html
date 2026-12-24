@@ -1,16 +1,89 @@
 <!doctype html>
 <html lang="ja">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#141818"><title>Rollcue — 送出デスク</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
-</head>
-<body><main>
-<header><div class="brand"><img src="/icon.svg" width="35" height="35" alt=""><h1>rollcue</h1></div><span id="connection" class="tag">接続中…</span></header>
-<section class="deck"><div class="line"><span class="label">01 / PROGRAM</span><span id="output" class="lamp">—</span></div><p id="stage">状態を取得中</p><h2 id="current">送出デスク</h2><progress id="progress" max="1" value="0" aria-label="再生経過"></progress><div class="line meta"><span id="clock">–:–– / –:––</span><span id="mode">—</span></div><div class="transport"><button id="skip" disabled>次へ ▸▸</button><button id="stop" disabled>■ 停止</button><button id="lock" disabled>送信ロック</button></div></section>
-<p id="notice" role="status"></p>
-<div class="columns"><section class="panel"><div class="line"><span class="label">02 / INPUT</span></div><h2>素材を追加</h2><form id="urlForm"><label for="url">YouTube URL</label><input type="url" id="url" placeholder="https://youtu.be/…" required><button id="addUrl" class="primary" disabled>＋ URL を追加</button></form><p id="offline" class="hint"></p><div class="line libraryHead"><label for="file">サーバーのライブラリ</label><button id="reload" class="text">更新</button></div><form id="libraryForm"><select id="file" required><option value="">素材を選ぶ</option></select><button id="addFile" disabled>＋ ファイルを追加</button></form><p class="hint">待機中に追加すると再生を開始します。</p></section>
-<section class="panel"><div class="line"><span class="label">03 / RUNDOWN</span><span id="count" class="tag">00</span></div><h2>待ちキュー</h2><p id="empty" class="hint">次の素材はありません。</p><ol id="queue"></ol><button class="text" id="clear" disabled>待ちキューを消去</button></section></div>
-<details><summary>直近の失敗 <span id="failCount">0</span></summary><ul id="failures"></ul></details>
-<footer><span>ROLLCUE</span><span>PLAYOUT CONTROL</span></footer>
-</main></body></html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#141818" />
+    <title>Rollcue — 送出デスク</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">
+          <img src="/icon.svg" width="35" height="35" alt="" />
+          <h1>rollcue</h1>
+        </div>
+        <span id="connection" class="tag">接続中…</span>
+      </header>
+      <section class="deck">
+        <div class="line">
+          <span class="label">01 / PROGRAM</span
+          ><span id="output" class="lamp">—</span>
+        </div>
+        <p id="stage">状態を取得中</p>
+        <h2 id="current">送出デスク</h2>
+        <progress
+          id="progress"
+          max="1"
+          value="0"
+          aria-label="再生経過"
+        ></progress>
+        <div class="line meta">
+          <span id="clock">–:–– / –:––</span><span id="mode">—</span>
+        </div>
+        <div class="transport">
+          <button id="skip" disabled>次へ ▸▸</button
+          ><button id="stop" disabled>■ 停止</button
+          ><button id="lock" disabled>送信ロック</button>
+        </div>
+      </section>
+      <p id="notice" role="status"></p>
+      <div class="columns">
+        <section class="panel">
+          <div class="line"><span class="label">02 / INPUT</span></div>
+          <h2>素材を追加</h2>
+          <form id="urlForm">
+            <label for="url">YouTube URL</label
+            ><input
+              type="url"
+              id="url"
+              placeholder="https://youtu.be/…"
+              required
+            /><button id="addUrl" class="primary" disabled>
+              ＋ URL を追加
+            </button>
+          </form>
+          <p id="offline" class="hint"></p>
+          <div class="line libraryHead">
+            <label for="file">サーバーのライブラリ</label
+            ><button id="reload" class="text">更新</button>
+          </div>
+          <form id="libraryForm">
+            <select id="file" required>
+              <option value="">素材を選ぶ</option></select
+            ><button id="addFile" disabled>＋ ファイルを追加</button>
+          </form>
+          <p class="hint">待機中に追加すると再生を開始します。</p>
+        </section>
+        <section class="panel">
+          <div class="line">
+            <span class="label">03 / RUNDOWN</span
+            ><span id="count" class="tag">00</span>
+          </div>
+          <h2>待ちキュー</h2>
+          <p id="empty" class="hint">次の素材はありません。</p>
+          <ol id="queue"></ol>
+          <button class="text" id="clear" disabled>待ちキューを消去</button>
+        </section>
+      </div>
+      <details>
+        <summary>直近の失敗 <span id="failCount">0</span></summary>
+        <ul id="failures"></ul>
+      </details>
+      <footer><span>ROLLCUE</span><span>PLAYOUT CONTROL</span></footer>
+    </main>
+  </body>
+</html>

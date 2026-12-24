@@ -13,6 +13,7 @@ type fake struct{ fail bool }
 func (fake) Prepare(ctx context.Context, s Source) (*Asset, error) {
 	return &Asset{Path: s.Value, Duration: 1}, nil
 }
+
 func (f fake) Play(ctx context.Context, mode string, a *Asset) error {
 	if f.fail && mode == "stream" {
 		return errors.New("failed")
@@ -20,6 +21,7 @@ func (f fake) Play(ctx context.Context, mode string, a *Asset) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
+
 func (fake) Close() {}
 func start(t *testing.T, b Backend, p string) *Engine {
 	t.Helper()
@@ -31,6 +33,7 @@ func start(t *testing.T, b Backend, p string) *Engine {
 	t.Cleanup(func() { cancel(); <-e.Done() })
 	return e
 }
+
 func cmd(t *testing.T, e *Engine, c Command) Snapshot {
 	t.Helper()
 	s, err := e.Do(context.Background(), c, Source{"file", "/clip"})
@@ -39,6 +42,7 @@ func cmd(t *testing.T, e *Engine, c Command) Snapshot {
 	}
 	return s
 }
+
 func until(t *testing.T, e *Engine, ok func(Snapshot) bool) Snapshot {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Second)
@@ -53,6 +57,7 @@ func until(t *testing.T, e *Engine, ok func(Snapshot) bool) Snapshot {
 		time.Sleep(time.Millisecond * 10)
 	}
 }
+
 func TestPrefetchSkipLockAndColdStart(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state.json")
 	e := start(t, fake{}, p)
@@ -75,6 +80,7 @@ func TestPrefetchSkipLockAndColdStart(t *testing.T) {
 		t.Fatal("locked add")
 	}
 }
+
 func TestBoundedRetryAndRecovery(t *testing.T) {
 	e := start(t, fake{true}, filepath.Join(t.TempDir(), "state.json"))
 	cmd(t, e, Command{Op: "add"})
@@ -95,5 +101,50 @@ func TestDisconnectClearsQueueWithoutRetry(t *testing.T) {
 	s := until(t, e, func(s Snapshot) bool { return s.State == "idle" && len(s.Failures) > 0 })
 	if s.Current != nil || len(s.Failures) != 1 {
 		t.Fatal(s)
+	}
+}
+
+type alwaysFail struct{ fake }
+
+func (alwaysFail) Play(context.Context, string, *Asset) error { return errors.New("sender failed") }
+func TestRetryExhaustionSkipsAndRestoresMode(t *testing.T) {
+	e := start(t, alwaysFail{}, filepath.Join(t.TempDir(), "state.json"))
+	cmd(t, e, Command{Op: "add"})
+	s := until(t, e, func(s Snapshot) bool { return s.Current == nil && s.State == "idle" && s.Mode == "stream" })
+	if len(s.Failures) != 6 {
+		t.Fatalf("got %d failures, want 3 stream + 3 per-track", len(s.Failures))
+	}
+}
+
+type blockedPrep struct {
+	fake
+	started, release chan struct{}
+}
+
+func (b blockedPrep) Prepare(ctx context.Context, s Source) (*Asset, error) {
+	if s.Value == "slow" {
+		close(b.started)
+		<-ctx.Done()
+		return &Asset{Release: func() { close(b.release) }}, nil
+	}
+	return b.fake.Prepare(ctx, s)
+}
+func TestLatePreparedAssetReleasedAfterReplace(t *testing.T) {
+	b := blockedPrep{started: make(chan struct{}), release: make(chan struct{})}
+	e := start(t, b, filepath.Join(t.TempDir(), "state.json"))
+	if _, err := e.Do(t.Context(), Command{Op: "add"}, Source{"file", "slow"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.started:
+	case <-time.After(time.Second):
+		t.Fatal("prepare did not start")
+	}
+	cmd(t, e, Command{Op: "play"})
+	until(t, e, func(s Snapshot) bool { return s.State == "playing" && s.Current.ID == 2 })
+	select {
+	case <-b.release:
+	default:
+		t.Fatal("stale asset not released")
 	}
 }

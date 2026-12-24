@@ -5,15 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/media"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/media"
 )
 
 func fakePlayer(t *testing.T, body string) *Player {
@@ -41,6 +41,7 @@ func fakePlayer(t *testing.T, body string) *Player {
 	})
 	return p
 }
+
 func TestFakeSenderContract(t *testing.T) {
 	t.Setenv("DOUBLETAKE_CODE", "dummy")
 	p := fakePlayer(t, `test "$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10}" = '-target 127.0.0.1 -device-id test -timing ntp -creds /proc/self/fd/3 -video-source /test.mp4'
@@ -53,6 +54,7 @@ if echo changed > "$8"; then exit 1; fi
 		t.Fatal(err)
 	}
 }
+
 func TestOfflineStopsSender(t *testing.T) {
 	p := fakePlayer(t, "echo 'connection refused' >&2\nsleep 30\n")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -61,6 +63,7 @@ func TestOfflineStopsSender(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestPacedStreamKeepsReceiverAndPTS(t *testing.T) {
 	for _, tool := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -87,9 +90,13 @@ func TestPacedStreamKeepsReceiverAndPTS(t *testing.T) {
 	}
 	pid := p.pid.Load()
 	for _, track := range []*engine.Asset{nil, a} {
-		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		p.Play(ctx, "stream", track)
+		before := p.high
+		ctx, cancel := context.WithTimeout(t.Context(), 700*time.Millisecond)
+		err := p.Play(ctx, "stream", track)
 		cancel()
+		if err == nil || p.high <= before {
+			t.Fatal("expected paced TS before cancellation", err, before, p.high)
+		}
 	}
 	if err := p.Play(t.Context(), "stream", a); err != nil {
 		t.Fatal(err)
@@ -123,7 +130,7 @@ func TestPacedStreamKeepsReceiverAndPTS(t *testing.T) {
 	last := map[int]int64{}
 	for _, p := range doc.Packets {
 		if prev, ok := last[p.Stream]; ok && (p.PTS <= prev || p.PTS-prev > 90000) {
-			t.Fatal(fmt.Sprintf("PTS gap %d -> %d", prev, p.PTS))
+			t.Fatalf("PTS gap %d -> %d", prev, p.PTS)
 		}
 		last[p.Stream] = p.PTS
 	}

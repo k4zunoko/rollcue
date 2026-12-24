@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/proc"
 	"io"
 	"net/netip"
 	"os"
@@ -17,6 +14,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/proc"
 )
 
 type Player struct {
@@ -46,12 +47,14 @@ func New(c config.Config, live bool) (*Player, error) {
 	p.creds, err = snapshot(c.Credentials, c.DeviceID)
 	return p, err
 }
+
 func (p *Player) Dispose() {
 	p.Close()
 	if p.creds != nil {
 		p.creds.Close()
 	}
 }
+
 func (p *Player) Stats() (int64, int64) { return p.sessions.Load(), p.pid.Load() }
 
 type receiver struct {
@@ -75,6 +78,7 @@ func (r *receiver) Write(b []byte) (int, error) {
 	r.suffix = s[max(0, len(s)-64):]
 	return len(b), nil
 }
+
 func (p *Player) open(ctx context.Context, path string) error {
 	if gap := 2*time.Second - time.Since(p.lastClose); gap > 0 && p.creds != nil {
 		select {
@@ -94,6 +98,9 @@ func (p *Player) open(ctx context.Context, path string) error {
 	r := &receiver{cmd: cmd, done: make(chan struct{}), offline: make(chan struct{})}
 	cmd.Stderr = r
 	cmd.ExtraFiles = []*os.File{p.creds}
+	if p.rx != nil {
+		return errors.New("receiver already active")
+	}
 	if path == "-" {
 		rd, w, err := os.Pipe()
 		if err != nil {
@@ -115,6 +122,7 @@ func (p *Player) open(ctx context.Context, path string) error {
 	go func() { r.err = cmd.Wait(); close(r.done) }()
 	return nil
 }
+
 func (p *Player) Close() {
 	r := p.rx
 	p.rx = nil
@@ -139,6 +147,7 @@ func (p *Player) Close() {
 	p.high = -1
 	p.streaming = false
 }
+
 func pacer(a *engine.Asset, offset float64) []string {
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error"}
 	pace := []string{"-re", "-readrate_initial_burst", "0", "-readrate_catchup", "1"}
@@ -173,6 +182,7 @@ func (b *boundedPipe) Write(p []byte) (int, error) {
 	}
 	return b.w.Write(p)
 }
+
 func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 	if mode == "per-track" {
 		if a == nil {
@@ -183,6 +193,10 @@ func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 		}
 		defer p.Close()
 		if r := p.rx; r != nil {
+			// A finite file should end naturally. Bound a hung receiver without
+			// imposing a second fixed duration limit on long videos.
+			watchdog := time.NewTimer(time.Duration(a.Duration*float64(time.Second)) + 90*time.Second)
+			defer watchdog.Stop()
 			select {
 			case <-r.done:
 				select {
@@ -196,6 +210,8 @@ func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 				return nil
 			case <-r.offline:
 				return engine.ErrDisconnected
+			case <-watchdog.C:
+				return errors.New("file receiver timed out")
 			case <-ctx.Done():
 				return ctx.Err()
 			}

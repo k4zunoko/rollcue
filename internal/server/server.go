@@ -5,11 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/media"
-	"github.com/k4zunoko/rollcue/internal/output"
-	"golang.org/x/sys/unix"
 	"io"
 	"net"
 	"net/http"
@@ -19,6 +14,12 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/media"
+	"github.com/k4zunoko/rollcue/internal/output"
+	"golang.org/x/sys/unix"
 )
 
 var videoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
@@ -61,6 +62,7 @@ func resolve(value string, dry bool) (engine.Source, error) {
 	}
 	return engine.Source{Kind: "file", Value: value}, nil
 }
+
 func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -109,6 +111,7 @@ func api(e *engine.Engine, source resolver) *http.ServeMux {
 	})
 	return m
 }
+
 func listen(dir, name string) (net.Listener, error) {
 	p := filepath.Join(dir, name)
 	s, err := os.Lstat(p)
@@ -132,6 +135,7 @@ func listen(dir, name string) (net.Listener, error) {
 	}
 	return l, nil
 }
+
 func lock(dir string) (*os.File, error) {
 	if err := config.Private(dir); err != nil {
 		return nil, err

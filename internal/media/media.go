@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ type Preparer struct {
 	Live, Software bool
 	Library        *os.Root
 }
+
 type streamInfo struct {
 	Index                   int
 	Codec                   string `json:"codec_name"`
@@ -43,6 +45,7 @@ type streamInfo struct {
 		Cover int `json:"attached_pic"`
 	}
 }
+
 type info struct {
 	Streams []streamInfo
 	Format  struct {
@@ -58,6 +61,7 @@ func number(s string) float64 {
 	}
 	return v
 }
+
 func probe(ctx context.Context, path string) (info, error) {
 	var i info
 	args := append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, local...)
@@ -70,6 +74,7 @@ func probe(ctx context.Context, path string) (info, error) {
 	}
 	return i, nil
 }
+
 func (i info) streams() (v, a *streamInfo) {
 	for k := range i.Streams {
 		s := &i.Streams[k]
@@ -82,9 +87,17 @@ func (i info) streams() (v, a *streamInfo) {
 	}
 	return
 }
+
 func (i info) compatible(v, a *streamInfo) bool {
-	return len(i.Streams) == 2 && strings.Contains(i.Format.Name, "mp4") && v != nil && a != nil && v.Codec == "h264" && v.Width == 1920 && v.Height == 1080 && v.FPS == "30/1" && v.RFrame == "30/1" && v.B == 0 && v.Pix == "yuv420p" && v.SAR == "1:1" && a.Codec == "aac" && a.Profile == "LC" && a.Channels == 2 && a.Rate == "44100" && math.Abs(number(v.Start)) < 0.001 && math.Abs(number(a.Start)) < 0.001 && number(v.Duration) > 0 && math.Abs(number(v.Duration)-number(a.Duration)) < 0.08
+	if len(i.Streams) != 2 || !slices.Contains(strings.Split(i.Format.Name, ","), "mp4") || v == nil || a == nil {
+		return false
+	}
+	video := v.Codec == "h264" && v.Width == 1920 && v.Height == 1080 && v.FPS == "30/1" && v.RFrame == "30/1" && v.B == 0 && v.Pix == "yuv420p" && v.SAR == "1:1"
+	audio := a.Codec == "aac" && a.Profile == "LC" && a.Channels == 2 && a.Rate == "44100"
+	aligned := math.Abs(number(v.Start)) < 0.001 && math.Abs(number(a.Start)) < 0.001 && number(v.Duration) > 0 && math.Abs(number(v.Duration)-number(a.Duration)) < 0.08
+	return video && audio && aligned
 }
+
 func normalize(ctx context.Context, path, out string, sw bool) (string, float64, error) {
 	i, err := probe(ctx, path)
 	if err != nil {
@@ -144,6 +157,10 @@ func normalize(ctx context.Context, path, out string, sw bool) (string, float64,
 			r, err := probe(ctx, out)
 			if err != nil {
 				return "", 0, err
+			}
+			vo, ao := r.streams()
+			if vo == nil || ao == nil {
+				return "", 0, errors.New("normalization produced incomplete media")
 			}
 			return out, number(r.Format.Duration), nil
 		}

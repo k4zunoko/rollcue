@@ -7,9 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/k4zunoko/rollcue/internal/config"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/server"
 	"io"
 	"net"
 	"net/http"
@@ -20,9 +17,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/server"
 )
 
-var version = "0.1-dev"
+var version = "0.1.0-dev"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -54,12 +55,16 @@ func run(args []string, out, ew io.Writer) int {
 	default:
 		err = client(args, out)
 	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
 	if err != nil {
 		fmt.Fprintln(ew, "rollcue:", err)
 		return 1
 	}
 	return 0
 }
+
 func serve(args []string, ew io.Writer) error {
 	f := flag.NewFlagSet("serve", flag.ContinueOnError)
 	f.SetOutput(ew)
@@ -89,6 +94,7 @@ func serve(args []string, ew io.Writer) error {
 	defer cancel()
 	return server.Serve(ctx, server.Options{Idle: *idle, Mode: *mode, Software: *software, Live: *live, Config: c})
 }
+
 func client(args []string, out io.Writer) error {
 	c := engine.Command{Op: args[0]}
 	n := len(args)

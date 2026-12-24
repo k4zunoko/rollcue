@@ -4,9 +4,10 @@ package output
 import (
 	"encoding/json"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
+
+	"golang.org/x/sys/unix"
 )
 
 func snapshot(path, id string) (*os.File, error) {

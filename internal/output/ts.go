@@ -44,6 +44,7 @@ func (r *relay) Write(p []byte) (int, error) {
 	r.tail = append(r.tail[:0], p...)
 	return n, nil
 }
+
 func observe(p []byte, high *int64) {
 	if p[1]&0x40 == 0 || p[3]&0x10 == 0 {
 		return

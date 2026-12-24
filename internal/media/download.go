@@ -3,11 +3,12 @@ package media
 import (
 	"context"
 	"errors"
-	"github.com/k4zunoko/rollcue/internal/proc"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/proc"
 )
 
 func (p *Preparer) download(ctx context.Context, url, dir string) (string, string, error) {
@@ -41,6 +42,10 @@ func (p *Preparer) download(ctx context.Context, url, dir string) (string, strin
 				return "", "", errors.New("expected one finite YouTube video")
 			}
 			title := strings.Join(strings.Fields(string(out.B)), " ")
+			runes := []rune(title)
+			if len(runes) > 240 {
+				title = string(runes[:240])
+			}
 			return files[0], title, nil
 		}
 		if ctx.Err() != nil {
