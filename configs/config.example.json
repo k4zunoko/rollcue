@@ -1,0 +1,8 @@
+{
+  "doubletake": "/absolute/path/to/doubletake-ntp",
+  "credentials": "/absolute/path/to/existing/credentials.json",
+  "device_id": "YOUR_PAIRED_DEVICE_ID",
+  "target": "192.0.2.1",
+  "node": "node",
+  "library": ""
+}

@@ -49,6 +49,8 @@ type Snapshot struct {
 	Current    *Item   `json:"current"`
 	Pending    []Item  `json:"pending"`
 	Elapsed    float64 `json:"elapsed_s"`
+	Sessions   int64   `json:"sessions"`
+	SenderPID  int64   `json:"sender_pid,omitempty"`
 	StoreError bool    `json:"store_error,omitempty"`
 }
 type Command struct {
@@ -265,7 +267,7 @@ func (l *loop) apply(c Command, src Source) error {
 		i := 1
 		for ; i < len(l.q) && l.q[i].ID != c.ID; i++ {
 		}
-		if i == len(l.q) || i > len(l.q) {
+		if i >= len(l.q) {
 			return errors.New("pending item not found")
 		}
 		if c.Op == "rm" {
@@ -279,6 +281,21 @@ func (l *loop) apply(c Command, src Source) error {
 			l.q = append(l.q, nil)
 			copy(l.q[c.To+1:], l.q[c.To:])
 			l.q[c.To] = t
+		}
+	case "mode":
+		if c.Value != "per-track" && c.Value != "stream" {
+			return errors.New("use mode stream|per-track")
+		}
+		l.Mode = c.Value
+		if l.mode != c.Value {
+			l.mode = c.Value
+			l.closing = true
+			l.out.stop()
+			l.retryAt = time.Time{}
+			if t := l.head(); t != nil && t.asset != nil {
+				t.Stage = "ready"
+				t.tries = 0
+			}
 		}
 	case "lock":
 		if c.Value != "on" && c.Value != "off" {
@@ -440,6 +457,9 @@ func (l *loop) finish(ev event) {
 		return
 	}
 	if j.canceled {
+		if l.mode == "per-track" {
+			l.closing = true
+		}
 		return
 	}
 	if ev.err == nil {
@@ -470,6 +490,9 @@ func (l *loop) finish(ev event) {
 }
 func (l *loop) snap() Snapshot {
 	s := Snapshot{Saved: l.Saved, Dry: l.Dry, Mode: l.mode, State: "idle", Pending: []Item{}, StoreError: l.storeError}
+	if b, ok := l.Backend.(interface{ Stats() (int64, int64) }); ok {
+		s.Sessions, s.SenderPID = b.Stats()
+	}
 	if l.Locked {
 		s.State = "locked"
 	}

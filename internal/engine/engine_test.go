@@ -85,3 +85,15 @@ func TestBoundedRetryAndRecovery(t *testing.T) {
 	cmd(t, e, Command{Op: "stop"})
 	until(t, e, func(s Snapshot) bool { return s.Mode == "stream" && s.State == "idle" })
 }
+
+type disconnected struct{ fake }
+
+func (disconnected) Play(ctx context.Context, mode string, a *Asset) error { return ErrDisconnected }
+func TestDisconnectClearsQueueWithoutRetry(t *testing.T) {
+	e := start(t, disconnected{}, filepath.Join(t.TempDir(), "state.json"))
+	cmd(t, e, Command{Op: "play"})
+	s := until(t, e, func(s Snapshot) bool { return s.State == "idle" && len(s.Failures) > 0 })
+	if s.Current != nil || len(s.Failures) != 1 {
+		t.Fatal(s)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/k4zunoko/rollcue/internal/config"
 	"github.com/k4zunoko/rollcue/internal/engine"
 	"github.com/k4zunoko/rollcue/internal/media"
+	"github.com/k4zunoko/rollcue/internal/output"
 	"golang.org/x/sys/unix"
 	"io"
 	"net"
@@ -143,15 +144,16 @@ func lock(dir string) (*os.File, error) {
 }
 
 type Options struct {
-	Idle   time.Duration
-	Config config.Config
-	Live   bool
-	Mode   string
+	Idle     time.Duration
+	Config   config.Config
+	Live     bool
+	Software bool
+	Mode     string
 }
 
 func Serve(ctx context.Context, o Options) error {
-	if o.Live {
-		return errors.New("live output unavailable")
+	if o.Mode != "" && o.Mode != "stream" && o.Mode != "per-track" {
+		return errors.New("invalid output mode")
 	}
 	dir := config.Runtime()
 	f, err := lock(dir)
@@ -165,6 +167,37 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	defer df.Close()
+	cache := config.Cache()
+	cf, err := lock(cache)
+	if err != nil {
+		return err
+	}
+	defer cf.Close()
+	entries, err := os.ReadDir(cache)
+	if err != nil {
+		return err
+	}
+	for _, x := range entries {
+		if x.IsDir() && strings.HasPrefix(x.Name(), "run-") {
+			if err = os.RemoveAll(filepath.Join(cache, x.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	work, err := os.MkdirTemp(cache, "run-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	player, err := output.New(o.Config, o.Live)
+	if err != nil {
+		return err
+	}
+	defer player.Dispose()
+	backend := struct {
+		*media.Preparer
+		*output.Player
+	}{&media.Preparer{Work: work, Node: o.Config.Node, Live: o.Live, Software: o.Software}, player}
 	l, err := listen(dir, "control.sock")
 	if err != nil {
 		return err
@@ -172,12 +205,12 @@ func Serve(ctx context.Context, o Options) error {
 	defer l.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	e, err := engine.New(ctx, &media.Backend{}, engine.Options{File: filepath.Join(data, "state.json"), Idle: o.Idle, Dry: true, Mode: o.Mode})
+	e, err := engine.New(ctx, backend, engine.Options{File: filepath.Join(data, "state.json"), Idle: o.Idle, Dry: !o.Live, Mode: o.Mode})
 	if err != nil {
 		return err
 	}
 	defer func() { cancel(); <-e.Done() }()
-	s := http.Server{Handler: api(e, true), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	s := http.Server{Handler: api(e, !o.Live), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(l) }()
 	defer s.Close()

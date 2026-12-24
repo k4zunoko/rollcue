@@ -27,12 +27,13 @@ var version = "0.1-dev"
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = `Usage: rollcue COMMAND [arguments]
-  serve [--dry-run] [--idle 8s]     Start daemon (offline by default)
+  serve [--dry-run | --live]        Start daemon (offline by default)
   status | queue                   Show state and queue (JSON)
   play SOURCE | add SOURCE         Replace or append; add starts if idle
   skip | stop | clear              Skip current / stop all / clear pending
   rm ID | move ID POSITION         Edit pending queue (positions start at 1)
   lock on|off                      Persist output lock; on also stops
+  mode stream|per-track            Choose output mode (resets receiver)
   version | help
 `
 
@@ -61,17 +62,31 @@ func run(args []string, out, ew io.Writer) int {
 func serve(args []string, ew io.Writer) error {
 	f := flag.NewFlagSet("serve", flag.ContinueOnError)
 	f.SetOutput(ew)
-	_ = f.Bool("dry-run", false, "offline (default)")
+	dry := f.Bool("dry-run", false, "offline (default)")
+	live := f.Bool("live", false, "enable real receiver output and downloads")
+	path := f.String("config", config.Path(), "private JSON configuration")
+	software := f.Bool("software", false, "skip VA-API encoding")
+	mode := f.String("mode", "stream", "stream or per-track")
 	idle := f.Duration("idle", 8*time.Second, "empty session hold time")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if f.NArg() != 0 || *idle < 0 {
+	if f.NArg() != 0 || *idle < 0 || (*dry && *live) {
 		return errors.New("invalid serve arguments")
+	}
+	c, err := config.Load(*path)
+	explicit := false
+	f.Visit(func(x *flag.Flag) {
+		if x.Name == "config" {
+			explicit = true
+		}
+	})
+	if err != nil && (!errors.Is(err, os.ErrNotExist) || explicit || *live) {
+		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	return server.Serve(ctx, server.Options{Idle: *idle})
+	return server.Serve(ctx, server.Options{Idle: *idle, Mode: *mode, Software: *software, Live: *live, Config: c})
 }
 func client(args []string, out io.Writer) error {
 	c := engine.Command{Op: args[0]}
@@ -99,7 +114,7 @@ func client(args []string, out io.Writer) error {
 			}
 			c.Source = p
 		}
-	case "lock":
+	case "lock", "mode":
 		if n != 2 {
 			return bad
 		}

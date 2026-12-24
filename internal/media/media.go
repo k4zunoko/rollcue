@@ -1,46 +1,189 @@
-// Package media prepares finite local media. Dry-run has no network sender.
+// Package media stages a bounded number of finite, local, normalized MP4s.
 package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"github.com/k4zunoko/rollcue/internal/engine"
-	"github.com/k4zunoko/rollcue/internal/proc"
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/proc"
 )
 
 var local = []string{"-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,mpegts,avi,mpeg,flv,ogg,mp3,wav,flac,aac"}
+var ff = []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-nostats"}
 
-type Backend struct{}
-
-func (*Backend) Prepare(ctx context.Context, s engine.Source) (*engine.Asset, error) {
-	if s.Kind != "file" {
-		return nil, errors.New("offline: local files only")
+type Preparer struct {
+	Work, Node     string
+	Live, Software bool
+	Library        *os.Root
+}
+type streamInfo struct {
+	Index                   int
+	Codec                   string `json:"codec_name"`
+	Type                    string `json:"codec_type"`
+	Pix                     string `json:"pix_fmt"`
+	Width, Height, Channels int
+	Rate                    string `json:"sample_rate"`
+	FPS                     string `json:"avg_frame_rate"`
+	RFrame                  string `json:"r_frame_rate"`
+	B                       int    `json:"has_b_frames"`
+	SAR                     string `json:"sample_aspect_ratio"`
+	Start                   string `json:"start_time"`
+	Duration, Profile       string
+	Disposition             struct {
+		Cover int `json:"attached_pic"`
 	}
+}
+type info struct {
+	Streams []streamInfo
+	Format  struct {
+		Name     string `json:"format_name"`
+		Duration string
+	}
+}
+
+func number(s string) float64 {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return -1
+	}
+	return v
+}
+func probe(ctx context.Context, path string) (info, error) {
+	var i info
+	args := append([]string{"-v", "error", "-show_streams", "-show_format", "-of", "json"}, local...)
+	b, err := proc.Output(ctx, "ffprobe", append(args, path)...)
+	if err != nil {
+		return i, errors.New("ffprobe failed (unreadable or unsupported media)")
+	}
+	if err = json.Unmarshal(b, &i); err != nil || number(i.Format.Duration) <= 0 {
+		return i, errors.New("expected finite media")
+	}
+	return i, nil
+}
+func (i info) streams() (v, a *streamInfo) {
+	for k := range i.Streams {
+		s := &i.Streams[k]
+		if v == nil && s.Type == "video" && s.Disposition.Cover == 0 {
+			v = s
+		}
+		if a == nil && s.Type == "audio" {
+			a = s
+		}
+	}
+	return
+}
+func (i info) compatible(v, a *streamInfo) bool {
+	return len(i.Streams) == 2 && strings.Contains(i.Format.Name, "mp4") && v != nil && a != nil && v.Codec == "h264" && v.Width == 1920 && v.Height == 1080 && v.FPS == "30/1" && v.RFrame == "30/1" && v.B == 0 && v.Pix == "yuv420p" && v.SAR == "1:1" && a.Codec == "aac" && a.Profile == "LC" && a.Channels == 2 && a.Rate == "44100" && math.Abs(number(v.Start)) < 0.001 && math.Abs(number(a.Start)) < 0.001 && number(v.Duration) > 0 && math.Abs(number(v.Duration)-number(a.Duration)) < 0.08
+}
+func normalize(ctx context.Context, path, out string, sw bool) (string, float64, error) {
+	i, err := probe(ctx, path)
+	if err != nil {
+		return "", 0, err
+	}
+	v, a := i.streams()
+	if v == nil && a == nil {
+		return "", 0, errors.New("no playable streams")
+	}
+	duration := number(i.Format.Duration)
+	if i.compatible(v, a) {
+		args := append([]string{"-nostdin", "-v", "error", "-xerror"}, local...)
+		args = append(args, "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-")
+		if _, err = proc.Output(ctx, "ffmpeg", args...); err == nil {
+			return path, duration, nil
+		}
+	}
+	input := append(append([]string{}, local...), "-i", path)
+	vm, am := "1:v", "1:a"
+	primary := v
+	if v == nil {
+		primary = a
+		input = append(input, "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30")
+	} else {
+		vm = fmt.Sprintf("0:%d", v.Index)
+	}
+	if a == nil {
+		input = append(input, "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo")
+	} else {
+		am = fmt.Sprintf("0:%d", a.Index)
+	}
+	if d := number(primary.Duration); d > 0 && d < duration {
+		duration = d
+	}
+	vf := "setpts=PTS-STARTPTS,fps=30,scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1"
+	af := "asetpts=PTS-STARTPTS,aresample=44100"
+	if v != nil {
+		af += ",apad"
+	}
+	for _, hw := range []bool{true, false} {
+		args := append([]string{"-y"}, ff...)
+		if hw {
+			if _, err := os.Stat("/dev/dri/renderD128"); err != nil || sw {
+				continue
+			}
+			args = append(args, "-vaapi_device", "/dev/dri/renderD128")
+		}
+		args = append(args, input...)
+		args = append(args, "-map", vm, "-map", am)
+		if hw {
+			args = append(args, "-vf", vf+",format=nv12,hwupload", "-c:v", "h264_vaapi")
+		} else {
+			args = append(args, "-vf", vf+",format=yuv420p", "-c:v", "libx264", "-threads", "4", "-preset", "veryfast")
+		}
+		args = append(args, "-g", "30", "-bf", "0", "-b:v", "5M", "-af", af, "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-t", fmt.Sprintf("%.6f", duration), "-shortest", "-movflags", "+faststart", out)
+		if _, err = proc.Output(ctx, "ffmpeg", args...); err == nil {
+			r, err := probe(ctx, out)
+			if err != nil {
+				return "", 0, err
+			}
+			return out, number(r.Format.Duration), nil
+		}
+		if ctx.Err() != nil {
+			return "", 0, ctx.Err()
+		}
+	}
+	return "", 0, errors.New("ffmpeg normalization failed")
+}
+
+func (p *Preparer) Prepare(ctx context.Context, s engine.Source) (*engine.Asset, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	args := append([]string{"-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"}, local...)
-	b, err := proc.Output(ctx, "ffprobe", append(args, s.Value)...)
+	dir, err := os.MkdirTemp(p.Work, "track-")
+	if err != nil {
+		return nil, errors.New("cannot create track cache")
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.RemoveAll(dir)
+		}
+	}()
+	path, title := s.Value, ""
+	switch s.Kind {
+	case "youtube":
+		if !p.Live {
+			return nil, errors.New("downloads disabled in dry-run")
+		}
+		path, title, err = p.download(ctx, s.Value, dir)
+		if err != nil {
+			return nil, err
+		}
+	case "file":
+	default:
+		return nil, errors.New("unknown source kind")
+	}
+	path, d, err := normalize(ctx, path, filepath.Join(dir, "ready.mp4"), p.Software)
 	if err != nil {
 		return nil, err
 	}
-	d, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-	if err != nil || math.IsNaN(d) || math.IsInf(d, 0) || d <= 0 {
-		return nil, errors.New("need finite media")
-	}
-	return &engine.Asset{Path: s.Value, Duration: d}, nil
+	keep = true
+	return &engine.Asset{Path: path, Title: title, Duration: d, Release: func() { os.RemoveAll(dir) }}, nil
 }
-func (*Backend) Play(ctx context.Context, _ string, a *engine.Asset) error {
-	if a == nil {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	args := append([]string{"-nostdin", "-v", "error", "-re"}, local...)
-	args = append(args, "-i", a.Path, "-c", "copy", "-f", "null", "-")
-	_, err := proc.Output(ctx, "ffmpeg", args...)
-	return err
-}
-func (*Backend) Close() {}

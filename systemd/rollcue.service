@@ -1,0 +1,14 @@
+[Unit]
+Description=rollcue playout controller
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/rollcue serve --dry-run
+Environment="PATH=%h/.local/opt/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
