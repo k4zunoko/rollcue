@@ -1,0 +1,22 @@
+# Built binaries and artifacts
+/bin/
+/rollcue
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local configs, credentials, and runtime data
+config.toml
+*.local.toml
+credentials*.json
+web-token
+*.sock
+*.lock
+/runs/
+/tmp/
+
+# OS / Editor files
+.DS_Store
+*.swp
+*~
