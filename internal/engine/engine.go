@@ -66,8 +66,9 @@ type request struct {
 	reply chan response
 }
 type response struct {
-	s   Snapshot
-	err error
+	changed <-chan struct{}
+	s       Snapshot
+	err     error
 }
 type Engine struct {
 	requests chan request
@@ -114,11 +115,12 @@ type loop struct {
 	prep, out                   *job
 	active, closing, storeError bool
 	started, retryAt, idleAt    time.Time
+	changed                     chan struct{}
 	events                      chan event
 }
 
 func New(ctx context.Context, b Backend, o Options) (*Engine, error) {
-	l := &loop{Backend: b, Options: o, mode: o.Mode, events: make(chan event, 2)}
+	l := &loop{Backend: b, Options: o, mode: o.Mode, changed: make(chan struct{}), events: make(chan event, 2)}
 	if l.mode == "" {
 		l.Mode = "stream"
 		l.mode = l.Mode
@@ -140,19 +142,29 @@ func New(ctx context.Context, b Backend, o Options) (*Engine, error) {
 }
 func (e *Engine) Done() <-chan struct{} { return e.done }
 func (e *Engine) Do(ctx context.Context, c Command, src Source) (Snapshot, error) {
+	a, err := e.query(ctx, c, src)
+	return a.s, err
+}
+
+// Observe returns the current snapshot and a broadcast that closes on mutation.
+func (e *Engine) Observe(ctx context.Context) (Snapshot, <-chan struct{}, error) {
+	a, err := e.query(ctx, Command{Op: "status"}, Source{})
+	return a.s, a.changed, err
+}
+func (e *Engine) query(ctx context.Context, c Command, src Source) (response, error) {
 	r := request{c, src, make(chan response, 1)}
 	select {
 	case e.requests <- r:
 	case <-ctx.Done():
-		return Snapshot{}, ctx.Err()
+		return response{}, ctx.Err()
 	case <-e.done:
-		return Snapshot{}, errors.New("daemon stopped")
+		return response{}, errors.New("daemon stopped")
 	}
 	select {
 	case a := <-r.reply:
-		return a.s, a.err
+		return a, a.err
 	case <-ctx.Done():
-		return Snapshot{}, ctx.Err()
+		return response{}, ctx.Err()
 	}
 }
 func (l *loop) save() error {
@@ -532,12 +544,18 @@ func (l *loop) run(ctx context.Context, e *Engine) {
 		case r := <-e.requests:
 			err := l.apply(r.cmd, r.src)
 			l.tick(ctx)
-			r.reply <- response{l.snap(), err}
+			if r.cmd.Op != "status" {
+				l.notify()
+			}
+			r.reply <- response{s: l.snap(), err: err, changed: l.changed}
 		case ev := <-l.events:
 			l.finish(ev)
 			l.tick(ctx)
+			l.notify()
 		case <-timer.C:
 			l.tick(ctx)
 		}
 	}
 }
+
+func (l *loop) notify() { close(l.changed); l.changed = make(chan struct{}) }

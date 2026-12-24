@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/library"
 	"github.com/k4zunoko/rollcue/internal/proc"
 )
 
@@ -173,6 +174,11 @@ func (p *Preparer) Prepare(ctx context.Context, s engine.Source) (*engine.Asset,
 			return nil, errors.New("downloads disabled in dry-run")
 		}
 		path, title, err = p.download(ctx, s.Value, dir)
+		if err != nil {
+			return nil, err
+		}
+	case "library":
+		path, err = library.Stage(ctx, p.Library, s.Value, dir)
 		if err != nil {
 			return nil, err
 		}

@@ -66,8 +66,12 @@ func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(v)
 }
-func api(e *engine.Engine, dry bool) *http.ServeMux {
+
+type resolver func(string) (engine.Source, error)
+
+func api(e *engine.Engine, source resolver) *http.ServeMux {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /api/v1/events", events(e))
 	m.HandleFunc("GET /api/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		s, err := e.Do(r.Context(), engine.Command{Op: "status"}, engine.Source{})
 		if err != nil {
@@ -91,7 +95,7 @@ func api(e *engine.Engine, dry bool) *http.ServeMux {
 		var src engine.Source
 		var err error
 		if c.Op == "play" || c.Op == "add" {
-			src, err = resolve(c.Source, dry)
+			src, err = source(c.Source)
 		}
 		if err == nil {
 			var s engine.Snapshot
@@ -194,10 +198,21 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	defer player.Dispose()
+	var root *os.Root
+	if o.Config.Library != "" {
+		if !filepath.IsAbs(o.Config.Library) {
+			return errors.New("library must be an absolute directory")
+		}
+		root, err = os.OpenRoot(o.Config.Library)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+	}
 	backend := struct {
 		*media.Preparer
 		*output.Player
-	}{&media.Preparer{Work: work, Node: o.Config.Node, Live: o.Live, Software: o.Software}, player}
+	}{&media.Preparer{Work: work, Library: root, Node: o.Config.Node, Live: o.Live, Software: o.Software}, player}
 	l, err := listen(dir, "control.sock")
 	if err != nil {
 		return err
@@ -210,10 +225,25 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	defer func() { cancel(); <-e.Done() }()
-	s := http.Server{Handler: api(e, !o.Live), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
-	done := make(chan error, 1)
-	go func() { done <- s.Serve(l) }()
-	defer s.Close()
+	wl, err := listen(dir, "web.sock")
+	if err != nil {
+		return err
+	}
+	defer wl.Close()
+	wh, err := webHandler(e, !o.Live, root, o.Config)
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 2)
+	start := func(l net.Listener, h http.Handler) *http.Server {
+		s := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+		go func() { done <- s.Serve(l) }()
+		return s
+	}
+	control := start(l, api(e, func(v string) (engine.Source, error) { return resolve(v, !o.Live) }))
+	defer control.Close()
+	ui := start(wl, wh)
+	defer ui.Close()
 	select {
 	case <-ctx.Done():
 		return nil

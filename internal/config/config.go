@@ -18,6 +18,8 @@ type Config struct {
 	DeviceID    string `json:"device_id"`
 	Credentials string `json:"credentials"`
 	Node        string `json:"node"`
+	WebOrigin   string `json:"web_origin"`
+	WebLogin    string `json:"web_login"`
 	Library     string `json:"library"`
 }
 

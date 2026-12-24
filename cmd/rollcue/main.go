@@ -29,6 +29,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 const usage = `Usage: rollcue COMMAND [arguments]
   serve [--dry-run | --live]        Start daemon (offline by default)
   status | queue                   Show state and queue (JSON)
+  watch                            Stream state updates (SSE)
   play SOURCE | add SOURCE         Replace or append; add starts if idle
   skip | stop | clear              Skip current / stop all / clear pending
   rm ID | move ID POSITION         Edit pending queue (positions start at 1)
@@ -98,7 +99,7 @@ func client(args []string, out io.Writer) error {
 			return bad
 		}
 		c.Op = "status"
-	case "stop", "skip", "clear":
+	case "stop", "skip", "clear", "watch":
 		if n != 1 {
 			return bad
 		}
@@ -144,7 +145,10 @@ func client(args []string, out io.Writer) error {
 	h := http.Client{Transport: tr, Timeout: 6 * time.Second}
 	var res *http.Response
 	var err error
-	if c.Op == "status" {
+	if c.Op == "watch" {
+		h.Timeout = 0
+		res, err = h.Get("http://rollcue/api/v1/events")
+	} else if c.Op == "status" {
 		res, err = h.Get("http://rollcue/api/v1/status")
 	} else {
 		b, _ := json.Marshal(c)
@@ -154,6 +158,10 @@ func client(args []string, out io.Writer) error {
 		return err
 	}
 	defer res.Body.Close()
+	if c.Op == "watch" && res.StatusCode == 200 {
+		_, err = io.Copy(out, res.Body)
+		return err
+	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
 		return err
