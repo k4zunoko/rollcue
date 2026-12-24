@@ -1,65 +1,155 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/engine"
+	"github.com/k4zunoko/rollcue/internal/server"
 	"io"
+	"net"
+	"net/http"
 	"os"
-
-	"github.com/k4zunoko/rollcue/web"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 )
 
-var version = "0.0.1-dev"
+var version = "0.1-dev"
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
-}
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-func run(args []string, stdout, stderr io.Writer) int {
-	// Ensure embedded Web GUI scaffold is linked into the single binary.
-	if _, err := web.StaticFS.ReadFile("static/index.html"); err != nil {
-		fmt.Fprintf(stderr, "rollcue: embedded web asset missing: %v\n", err)
-		return 1
-	}
+const usage = `Usage: rollcue COMMAND [arguments]
+  serve [--dry-run] [--idle 8s]     Start daemon (offline by default)
+  status | queue                   Show state and queue (JSON)
+  play SOURCE | add SOURCE         Replace or append; add starts if idle
+  skip | stop | clear              Skip current / stop all / clear pending
+  rm ID | move ID POSITION         Edit pending queue (positions start at 1)
+  lock on|off                      Persist output lock; on also stops
+  version | help
+`
 
+func run(args []string, out, ew io.Writer) int {
 	if len(args) == 0 {
-		printUsage(stdout)
+		fmt.Fprint(out, usage)
 		return 0
 	}
-
+	var err error
 	switch args[0] {
 	case "version", "--version", "-v":
-		fmt.Fprintf(stdout, "rollcue %s\n", version)
-		return 0
-	case "help", "--help", "-h":
-		printUsage(stdout)
-		return 0
-	case "serve", "play", "add", "queue", "skip", "stop", "status", "watch", "lock":
-		fmt.Fprintf(stderr, "rollcue: command %q is not implemented yet (initial scaffold)\n", args[0])
-		return 2
+		fmt.Fprintln(out, "rollcue", version)
+	case "help", "-h", "--help":
+		fmt.Fprint(out, usage)
+	case "serve":
+		err = serve(args[1:], ew)
 	default:
-		fmt.Fprintf(stderr, "rollcue: unknown command %q\n\n", args[0])
-		printUsage(stderr)
-		return 2
+		err = client(args, out)
 	}
+	if err != nil {
+		fmt.Fprintln(ew, "rollcue:", err)
+		return 1
+	}
+	return 0
 }
-
-func printUsage(w io.Writer) {
-	fmt.Fprintf(w, `rollcue (%s) - AirPlay playout queue server, CLI, and Web GUI
-
-Usage:
-  rollcue <command> [flags]
-
-Commands (planned):
-  serve     Run the playout daemon (Unix control socket + HTTP/SSE + Web GUI)
-  status    Show current playback and queue status
-  play      Replace or start playback immediately
-  add       Append media file or URL to the queue
-  queue     Inspect or edit queued items
-  skip      Advance to the next queued item
-  stop      Stop playback and close the AirPlay session
-  watch     Stream live state updates over SSE
-  lock      Toggle output lock to prevent accidental TV wakeups
-  version   Print version information
-  help      Show this help message
-`, version)
+func serve(args []string, ew io.Writer) error {
+	f := flag.NewFlagSet("serve", flag.ContinueOnError)
+	f.SetOutput(ew)
+	_ = f.Bool("dry-run", false, "offline (default)")
+	idle := f.Duration("idle", 8*time.Second, "empty session hold time")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 || *idle < 0 {
+		return errors.New("invalid serve arguments")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	return server.Serve(ctx, server.Options{Idle: *idle})
+}
+func client(args []string, out io.Writer) error {
+	c := engine.Command{Op: args[0]}
+	n := len(args)
+	bad := errors.New("invalid arguments; see rollcue help")
+	switch c.Op {
+	case "queue", "status":
+		if n != 1 && (n != 2 || args[1] != "--json") {
+			return bad
+		}
+		c.Op = "status"
+	case "stop", "skip", "clear":
+		if n != 1 {
+			return bad
+		}
+	case "play", "add":
+		if n != 2 {
+			return bad
+		}
+		c.Source = args[1]
+		if !strings.Contains(c.Source, "://") {
+			p, err := filepath.Abs(c.Source)
+			if err != nil {
+				return err
+			}
+			c.Source = p
+		}
+	case "lock":
+		if n != 2 {
+			return bad
+		}
+		c.Value = args[1]
+	case "rm", "move":
+		if (c.Op == "rm" && n != 2) || (c.Op == "move" && n != 3) {
+			return bad
+		}
+		id, err := strconv.Atoi(args[1])
+		if err != nil {
+			return bad
+		}
+		c.ID = id
+		if n == 3 {
+			c.To, err = strconv.Atoi(args[2])
+			if err != nil {
+				return bad
+			}
+		}
+	default:
+		return bad
+	}
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(config.Runtime(), "control.sock"))
+	}}
+	defer tr.CloseIdleConnections()
+	h := http.Client{Transport: tr, Timeout: 6 * time.Second}
+	var res *http.Response
+	var err error
+	if c.Op == "status" {
+		res, err = h.Get("http://rollcue/api/v1/status")
+	} else {
+		b, _ := json.Marshal(c)
+		res, err = h.Post("http://rollcue/api/v1/command", "application/json", bytes.NewReader(b))
+	}
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode != 200 {
+		return errors.New(strings.TrimSpace(string(b)))
+	}
+	var buf bytes.Buffer
+	if err = json.Indent(&buf, b, "", "  "); err != nil {
+		return err
+	}
+	_, err = buf.WriteTo(out)
+	return err
 }

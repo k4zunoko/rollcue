@@ -8,7 +8,7 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/$(BINARY) $(PKG)
 
 test:
-	CGO_ENABLED=0 go test -v ./...
+	go test -race ./...
 
 clean:
 	rm -rf bin/
