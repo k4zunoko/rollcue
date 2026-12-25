@@ -16,11 +16,14 @@ import (
 	"time"
 
 	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/diag"
 	"github.com/k4zunoko/rollcue/internal/engine"
 	"github.com/k4zunoko/rollcue/internal/proc"
 )
 
 type Player struct {
+	Log       *diag.Log
+	session   int64
 	streaming bool
 	cfg       config.Config
 	creds     *os.File
@@ -58,6 +61,11 @@ func (p *Player) Dispose() {
 func (p *Player) Stats() (int64, int64) { return p.sessions.Load(), p.pid.Load() }
 
 type receiver struct {
+	log           *diag.Log
+	session       int64
+	started       chan struct{}
+	line          []byte
+	skipLine      bool
 	cmd           *exec.Cmd
 	w             *os.File
 	done, offline chan struct{}
@@ -68,6 +76,10 @@ type receiver struct {
 
 // Drain stderr without publishing device IDs, addresses, tokens or paths.
 func (r *receiver) Write(b []byte) (int, error) {
+	if r.started != nil {
+		<-r.started
+	} // publish session_start before parsing even the first line
+	r.rates(b)
 	s := r.suffix + strings.ToLower(string(b))
 	for _, marker := range []string{"connection refused", "connection reset", "broken pipe", "no route to host", "network is unreachable", "receiver disconnected", "pairing failed", "authentication failed"} {
 		if strings.Contains(s, marker) {
@@ -90,12 +102,20 @@ func (p *Player) open(ctx context.Context, path string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	mode := "stream"
+	if path != "-" {
+		mode = "per-track"
+	}
+	started := func() {
+		p.session = p.sessions.Add(1)
+		p.Log.Record(diag.Event{Event: "session_start", Session: p.session, Mode: mode, Dry: p.creds == nil})
+	}
 	if p.creds == nil {
-		p.sessions.Add(1)
+		started()
 		return nil
 	}
 	cmd := proc.Command(context.Background(), p.cfg.Doubletake, "-target", p.cfg.Target, "-device-id", p.cfg.DeviceID, "-timing", "ntp", "-creds", "/proc/self/fd/3", "-video-source", path)
-	r := &receiver{cmd: cmd, done: make(chan struct{}), offline: make(chan struct{})}
+	r := &receiver{log: p.Log, started: make(chan struct{}), cmd: cmd, done: make(chan struct{}), offline: make(chan struct{})}
 	cmd.Stderr = r
 	cmd.ExtraFiles = []*os.File{p.creds}
 	if p.rx != nil {
@@ -117,9 +137,15 @@ func (p *Player) open(ctx context.Context, path string) error {
 		return errors.New("cannot start Doubletake")
 	}
 	p.rx = r
-	p.sessions.Add(1)
+	started()
+	r.session = p.session
+	close(r.started)
 	p.pid.Store(int64(cmd.Process.Pid))
-	go func() { r.err = cmd.Wait(); close(r.done) }()
+	go func() {
+		r.err = cmd.Wait()
+		r.finishLine()
+		close(r.done)
+	}()
 	return nil
 }
 
@@ -142,6 +168,10 @@ func (p *Player) Close() {
 			}
 		}
 		p.lastClose = time.Now()
+	}
+	if p.session != 0 {
+		p.Log.Record(diag.Event{Event: "session_end", Session: p.session})
+		p.session = 0
 	}
 	p.pid.Store(0)
 	p.high = -1
@@ -183,7 +213,7 @@ func (b *boundedPipe) Write(p []byte) (int, error) {
 	return b.w.Write(p)
 }
 
-func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
+func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) (result error) {
 	if mode == "per-track" {
 		if a == nil {
 			return errors.New("no per-track asset")
@@ -192,30 +222,6 @@ func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 			return err
 		}
 		defer p.Close()
-		if r := p.rx; r != nil {
-			// A finite file should end naturally. Bound a hung receiver without
-			// imposing a second fixed duration limit on long videos.
-			watchdog := time.NewTimer(time.Duration(a.Duration*float64(time.Second)) + 90*time.Second)
-			defer watchdog.Stop()
-			select {
-			case <-r.done:
-				select {
-				case <-r.offline:
-					return engine.ErrDisconnected
-				default:
-				}
-				if r.err != nil {
-					return errors.New("Doubletake exited with an error")
-				}
-				return nil
-			case <-r.offline:
-				return engine.ErrDisconnected
-			case <-watchdog.C:
-				return errors.New("file receiver timed out")
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
 	} else if !p.streaming {
 		if a == nil {
 			return errors.New("no active stream")
@@ -224,6 +230,36 @@ func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 			return err
 		}
 		p.streaming = true
+	}
+	phase := "track"
+	if a == nil {
+		phase = "fill"
+	}
+	end := p.Log.Start(ctx, p.session, phase)
+	defer func() { end(result) }()
+	if r := p.rx; mode == "per-track" && r != nil {
+		// A finite file should end naturally. Bound a hung receiver without
+		// imposing a second fixed duration limit on long videos.
+		watchdog := time.NewTimer(time.Duration(a.Duration*float64(time.Second)) + 90*time.Second)
+		defer watchdog.Stop()
+		select {
+		case <-r.done:
+			select {
+			case <-r.offline:
+				return engine.ErrDisconnected
+			default:
+			}
+			if r.err != nil {
+				return errors.New("Doubletake exited with an error")
+			}
+			return nil
+		case <-r.offline:
+			return engine.ErrDisconnected
+		case <-watchdog.C:
+			return errors.New("file receiver timed out")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -255,7 +291,13 @@ func (p *Player) Play(ctx context.Context, mode string, a *engine.Asset) error {
 	rel := &relay{dst: dst, high: &p.high}
 	cmd := proc.Command(ctx, "ffmpeg", pacer(a, offset)...)
 	cmd.Stdout = rel
+	if p.Log != nil {
+		rel.meter = newMeter(p.Log, p.session, diag.TrackFrom(ctx))
+	}
 	err := cmd.Run()
+	if rel.meter != nil {
+		rel.meter.stop()
+	}
 	cancel()
 	if monitor != nil {
 		<-monitor

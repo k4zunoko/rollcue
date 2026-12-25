@@ -25,3 +25,5 @@ config.json
 state.json
 *.mp4
 *.ts
+
+diagnostics.jsonl*

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/diag"
 	"github.com/k4zunoko/rollcue/internal/engine"
 	"github.com/k4zunoko/rollcue/internal/media"
 	"github.com/k4zunoko/rollcue/internal/output"
@@ -197,10 +198,16 @@ func Serve(ctx context.Context, o Options) error {
 		return err
 	}
 	defer os.RemoveAll(work)
+	log, err := diag.Open(data)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
 	player, err := output.New(o.Config, o.Live)
 	if err != nil {
 		return err
 	}
+	player.Log = log
 	defer player.Dispose()
 	var root *os.Root
 	if o.Config.Library != "" {
@@ -216,7 +223,7 @@ func Serve(ctx context.Context, o Options) error {
 	backend := struct {
 		*media.Preparer
 		*output.Player
-	}{&media.Preparer{Work: work, Library: root, Node: o.Config.Node, Live: o.Live, Software: o.Software}, player}
+	}{&media.Preparer{Log: log, Work: work, Library: root, Node: o.Config.Node, Live: o.Live, Software: o.Software}, player}
 	l, err := listen(dir, "control.sock")
 	if err != nil {
 		return err
@@ -224,6 +231,8 @@ func Serve(ctx context.Context, o Options) error {
 	defer l.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	log.Record(diag.Event{Event: "daemon_start", Dry: !o.Live})
+	defer log.Record(diag.Event{Event: "daemon_end"})
 	e, err := engine.New(ctx, backend, engine.Options{File: filepath.Join(data, "state.json"), Idle: o.Idle, Dry: !o.Live, Mode: o.Mode})
 	if err != nil {
 		return err

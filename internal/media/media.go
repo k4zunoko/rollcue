@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k4zunoko/rollcue/internal/diag"
 	"github.com/k4zunoko/rollcue/internal/engine"
 	"github.com/k4zunoko/rollcue/internal/library"
 	"github.com/k4zunoko/rollcue/internal/proc"
@@ -23,6 +24,7 @@ var local = []string{"-protocol_whitelist", "file", "-format_whitelist", "mov,ma
 var ff = []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-nostats"}
 
 type Preparer struct {
+	Log            *diag.Log
 	Work, Node     string
 	Live, Software bool
 	Library        *os.Root
@@ -98,7 +100,10 @@ func (i info) compatible(v, a *streamInfo) bool {
 	return video && audio && aligned
 }
 
-func normalize(ctx context.Context, path, out string, sw bool) (string, float64, error) {
+func (p *Preparer) normalize(ctx context.Context, path, out string) (string, float64, error) {
+	route := func(name string) {
+		p.Log.Record(diag.Event{Event: "normalize_route", Track: diag.TrackFrom(ctx), Route: name})
+	}
 	i, err := probe(ctx, path)
 	if err != nil {
 		return "", 0, err
@@ -109,6 +114,7 @@ func normalize(ctx context.Context, path, out string, sw bool) (string, float64,
 	}
 	duration := number(i.Format.Duration)
 	if i.compatible(v, a) {
+		route("copy")
 		args := append([]string{"-nostdin", "-v", "error", "-xerror"}, local...)
 		args = append(args, "-i", path, "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-")
 		if _, err = proc.Output(ctx, "ffmpeg", args...); err == nil {
@@ -140,7 +146,7 @@ func normalize(ctx context.Context, path, out string, sw bool) (string, float64,
 	for _, hw := range []bool{true, false} {
 		args := append([]string{"-y"}, ff...)
 		if hw {
-			if _, err := os.Stat("/dev/dri/renderD128"); err != nil || sw {
+			if _, err := os.Stat("/dev/dri/renderD128"); err != nil || p.Software {
 				continue
 			}
 			args = append(args, "-vaapi_device", "/dev/dri/renderD128")
@@ -148,8 +154,10 @@ func normalize(ctx context.Context, path, out string, sw bool) (string, float64,
 		args = append(args, input...)
 		args = append(args, "-map", vm, "-map", am)
 		if hw {
+			route("vaapi")
 			args = append(args, "-vf", vf+",format=nv12,hwupload", "-c:v", "h264_vaapi")
 		} else {
+			route("cpu")
 			args = append(args, "-vf", vf+",format=yuv420p", "-c:v", "libx264", "-threads", "4", "-preset", "veryfast")
 		}
 		args = append(args, "-g", "30", "-bf", "0", "-b:v", "5M", "-af", af, "-c:a", "aac", "-ac", "2", "-b:a", "160k", "-t", fmt.Sprintf("%.6f", duration), "-shortest", "-movflags", "+faststart", out)
@@ -190,12 +198,16 @@ func (p *Preparer) Prepare(ctx context.Context, s engine.Source) (*engine.Asset,
 		if !p.Live {
 			return nil, errors.New("downloads disabled in dry-run")
 		}
+		end := p.Log.Start(ctx, 0, "download")
 		path, title, err = p.download(ctx, s.Value, dir)
+		end(err)
 		if err != nil {
 			return nil, err
 		}
 	case "library":
+		end := p.Log.Start(ctx, 0, "stage")
 		path, err = library.Stage(ctx, p.Library, s.Value, dir)
+		end(err)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +215,9 @@ func (p *Preparer) Prepare(ctx context.Context, s engine.Source) (*engine.Asset,
 	default:
 		return nil, errors.New("unknown source kind")
 	}
-	path, d, err := normalize(ctx, path, filepath.Join(dir, "ready.mp4"), p.Software)
+	end := p.Log.Start(ctx, 0, "normalize")
+	path, d, err := p.normalize(ctx, path, filepath.Join(dir, "ready.mp4"))
+	end(err)
 	if err != nil {
 		return nil, err
 	}

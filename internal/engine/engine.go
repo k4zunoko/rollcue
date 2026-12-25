@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/k4zunoko/rollcue/internal/diag"
 )
 
 type Source struct{ Kind, Value string }
@@ -369,6 +371,7 @@ func (l *loop) start(ctx context.Context, kind string, t *entry) *job {
 	var a *Asset
 	if t != nil {
 		a = t.asset
+		ctx = diag.WithTrack(ctx, t.ID, t != l.head())
 	}
 	go func() {
 		ev := event{j: j}

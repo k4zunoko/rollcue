@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k4zunoko/rollcue/internal/config"
+	"github.com/k4zunoko/rollcue/internal/diag"
 	"github.com/k4zunoko/rollcue/internal/engine"
 	"github.com/k4zunoko/rollcue/internal/media"
 )
@@ -85,6 +86,10 @@ func TestPacedStreamKeepsReceiverAndPTS(t *testing.T) {
 	capture := filepath.Join(d, "capture.ts")
 	t.Setenv("ROLLCUE_CAPTURE", capture)
 	p := fakePlayer(t, "exec cat > \"$ROLLCUE_CAPTURE\"\n")
+	p.Log, err = diag.Open(d)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := p.Play(t.Context(), "stream", a); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +110,19 @@ func TestPacedStreamKeepsReceiverAndPTS(t *testing.T) {
 		t.Fatalf("receiver changed: %d %d %d", n, pid, pid2)
 	}
 	p.Close()
+	p.Log.Close()
+	var samples, fills int
+	for _, e := range events(t, d) {
+		if e.Event == "pace" && e.Audio != nil && e.Video != nil && e.TSKbps > 0 {
+			samples++
+		}
+		if e.Event == "fill_end" && e.Result == "canceled" {
+			fills++
+		}
+	}
+	if samples < 2 || fills != 1 {
+		t.Fatal(samples, fills)
+	}
 	b, err := os.ReadFile(capture)
 	if err != nil || len(b) == 0 || len(b)%188 != 0 {
 		t.Fatal("incomplete stream", err)
