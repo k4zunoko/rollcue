@@ -35,6 +35,7 @@ type Event struct {
 	Time  time.Time `json:"time"`
 	Event string    `json:"event"`
 	Track
+	Prefetch *bool  `json:"prefetch,omitempty"`
 	Session  int64  `json:"session,omitempty"`
 	Mode     string `json:"mode,omitempty"`
 	Dry      bool   `json:"dry_run,omitempty"`

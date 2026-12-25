@@ -53,6 +53,7 @@ type Snapshot struct {
 	State      string  `json:"state"`
 	Mode       string  `json:"mode"`
 	Dry        bool    `json:"dry_run"`
+	Prefetch   bool    `json:"prefetch"`
 	Current    *Item   `json:"current"`
 	Pending    []Item  `json:"pending"`
 	Elapsed    float64 `json:"elapsed_s"`
@@ -87,6 +88,7 @@ type Engine struct {
 }
 
 type Options struct {
+	NoPrefetch  bool
 	File        string
 	Dry         bool
 	Idle, Retry time.Duration
@@ -396,9 +398,13 @@ func (l *loop) tick(ctx context.Context) {
 	} else if l.active && l.idleAt.IsZero() {
 		l.idleAt = now.Add(l.Idle)
 	}
-	// Keep only the head and next item prepared, even after reordering.
+	// Use the same window for eviction and dispatch after reordering.
+	window := 2
+	if l.NoPrefetch {
+		window = 1
+	}
 	for i, t := range l.q {
-		if i < 2 {
+		if i < window {
 			continue
 		}
 		if l.prep != nil && l.prep.t == t {
@@ -412,9 +418,12 @@ func (l *loop) tick(ctx context.Context) {
 			t.Stage = "queued"
 		}
 	}
-	if l.prep == nil {
+	// On skip/replace the new head may already be visible while Play is
+	// still unwinding. Don't overlap it with preparation in serial mode.
+	playing := l.out != nil && l.out.kind == "play"
+	if l.prep == nil && !(l.NoPrefetch && playing) {
 		for i, t := range l.q {
-			if i == 2 {
+			if i == window {
 				break
 			}
 			if t.asset == nil {
@@ -538,7 +547,7 @@ func (l *loop) finish(ev event) {
 }
 
 func (l *loop) snap() Snapshot {
-	s := Snapshot{Saved: l.Saved, Dry: l.Dry, Mode: l.mode, State: "idle", Pending: []Item{}, StoreError: l.storeError}
+	s := Snapshot{Saved: l.Saved, Dry: l.Dry, Prefetch: !l.NoPrefetch, Mode: l.mode, State: "idle", Pending: []Item{}, StoreError: l.storeError}
 	if b, ok := l.Backend.(interface{ Stats() (int64, int64) }); ok {
 		s.Sessions, s.SenderPID = b.Stats()
 	}

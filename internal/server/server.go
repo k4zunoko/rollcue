@@ -153,11 +153,12 @@ func lock(dir string) (*os.File, error) {
 }
 
 type Options struct {
-	Idle     time.Duration
-	Config   config.Config
-	Live     bool
-	Software bool
-	Mode     string
+	NoPrefetch bool
+	Idle       time.Duration
+	Config     config.Config
+	Live       bool
+	Software   bool
+	Mode       string
 }
 
 func Serve(ctx context.Context, o Options) error {
@@ -231,9 +232,13 @@ func Serve(ctx context.Context, o Options) error {
 	defer l.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	log.Record(diag.Event{Event: "daemon_start", Dry: !o.Live})
+	prefetch := !o.NoPrefetch
+	log.Record(diag.Event{Event: "daemon_start", Dry: !o.Live, Prefetch: &prefetch})
 	defer log.Record(diag.Event{Event: "daemon_end"})
-	e, err := engine.New(ctx, backend, engine.Options{File: filepath.Join(data, "state.json"), Idle: o.Idle, Dry: !o.Live, Mode: o.Mode})
+	e, err := engine.New(ctx, backend, engine.Options{
+		File: filepath.Join(data, "state.json"), Idle: o.Idle, Dry: !o.Live, Mode: o.Mode,
+		NoPrefetch: o.NoPrefetch,
+	})
 	if err != nil {
 		return err
 	}

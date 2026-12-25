@@ -65,7 +65,7 @@ func TestPrefetchSkipLockAndColdStart(t *testing.T) {
 		cmd(t, e, Command{Op: "add"})
 	}
 	until(t, e, func(s Snapshot) bool {
-		return s.State == "playing" && s.Pending[0].Stage == "ready" && s.Pending[1].Stage == "queued"
+		return s.Prefetch && s.State == "playing" && s.Pending[0].Stage == "ready" && s.Pending[1].Stage == "queued"
 	})
 	cmd(t, e, Command{Op: "move", ID: 3, To: 1})
 	cmd(t, e, Command{Op: "skip"})
@@ -147,4 +147,73 @@ func TestLatePreparedAssetReleasedAfterReplace(t *testing.T) {
 	default:
 		t.Fatal("stale asset not released")
 	}
+}
+
+type serialBackend struct {
+	fake
+	finish   chan struct{}
+	stopping chan struct{}
+}
+
+func (b serialBackend) Play(ctx context.Context, mode string, a *Asset) error {
+	if a == nil {
+		return b.fake.Play(ctx, mode, a)
+	}
+	select {
+	case <-b.finish:
+		return nil
+	case <-ctx.Done():
+		select {
+		case b.stopping <- struct{}{}:
+		default:
+		}
+		<-b.finish
+		return ctx.Err()
+	}
+}
+
+func TestNoPrefetchWaitsForNaturalEndAndSkip(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	b := serialBackend{finish: make(chan struct{}), stopping: make(chan struct{}, 1)}
+	e, err := New(ctx, b, Options{File: filepath.Join(t.TempDir(), "state.json"), NoPrefetch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); close(b.finish); <-e.Done() }()
+	for range 3 {
+		cmd(t, e, Command{Op: "add"})
+	}
+	check := func(id int) {
+		t.Helper()
+		s := until(t, e, func(s Snapshot) bool { return s.State == "playing" && s.Current.ID == id })
+		if s.Prefetch {
+			t.Fatal("expected prefetch off")
+		}
+		for _, item := range s.Pending {
+			if item.Stage != "queued" {
+				t.Fatal(item)
+			}
+		}
+	}
+	check(1)
+	cmd(t, e, Command{Op: "move", ID: 3, To: 1})
+	check(1)
+	select {
+	case b.finish <- struct{}{}:
+	case <-time.After(time.Second):
+		t.Fatal("play not started")
+	}
+	check(3)
+	cmd(t, e, Command{Op: "skip"})
+	select {
+	case <-b.stopping:
+	case <-time.After(time.Second):
+		t.Fatal("play not canceled")
+	}
+	s := cmd(t, e, Command{Op: "status"})
+	if s.Current.ID != 2 || s.State != "queued" {
+		t.Fatal("preparation overlapped canceled Play", s)
+	}
+	b.finish <- struct{}{}
+	check(2)
 }

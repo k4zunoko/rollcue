@@ -28,7 +28,8 @@ var version = "0.1.0-dev"
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = `Usage: rollcue COMMAND [arguments]
-  serve [--dry-run | --live]        Start daemon (offline by default)
+  serve [--dry-run | --live] [--no-prefetch]
+                                   Start daemon (offline by default)
   status | queue                   Show state and queue (JSON)
   watch                            Stream state updates (SSE)
   play SOURCE | add SOURCE         Replace or append; add starts if idle
@@ -71,6 +72,7 @@ func serve(args []string, ew io.Writer) error {
 	dry := f.Bool("dry-run", false, "offline (default)")
 	live := f.Bool("live", false, "enable real receiver output and downloads")
 	path := f.String("config", config.Path(), "private JSON configuration")
+	noPrefetch := f.Bool("no-prefetch", false, "prepare only the current track, not the next one")
 	software := f.Bool("software", false, "skip VA-API encoding")
 	mode := f.String("mode", "stream", "stream or per-track")
 	idle := f.Duration("idle", 8*time.Second, "empty session hold time")
@@ -92,7 +94,10 @@ func serve(args []string, ew io.Writer) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	return server.Serve(ctx, server.Options{Idle: *idle, Mode: *mode, Software: *software, Live: *live, Config: c})
+	return server.Serve(ctx, server.Options{
+		Idle: *idle, Mode: *mode, Software: *software, Live: *live, Config: c,
+		NoPrefetch: *noPrefetch,
+	})
 }
 
 func client(args []string, out io.Writer) error {
