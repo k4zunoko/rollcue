@@ -1,8 +1,8 @@
 # rollcue
 
-REGZA 43M550M 向けの AirPlay 映像送出キュー。YouTube の単一動画またはローカル素材を CLI・スマホから追加し、デーモンが次の1件を先読みします。通常の曲送りとスキップでは **Doubletake の送信セッションを維持**します。
+REGZA 43M550M 向けの AirPlay 映像送出キュー。YouTube の単一動画またはローカル素材を CLI・スマホから追加し、デーモンが既定で次の1件を先読みします。通常の曲送りとスキップでは **Doubletake の送信セッションを維持**します。
 
-**検証範囲：ローカルのみ。** Go サーバー・CLI・組み込み Web GUI は実装済みです。実機での認証・映像・音声・切替時間と、外部 YouTube の取得は未確認です。起動時は空キュー。明示的な `--live` と素材投入の両方がなければ受信機には接続しません。
+**今回の診断・先読み切替の検証はローカルのみ。** 2026-12-24 の実機再生で報告された途切れの原因・改善は未確認です。起動時は空キュー。明示的な `--live` と素材投入の両方がなければ受信機には接続しません。
 
 ## まずドライラン
 
@@ -33,6 +33,48 @@ bin/rollcue stop
 | `mode stream` / `mode per-track` | キューを保ったまま送出方式を切替（現在曲は先頭から）。`serve --mode per-track` で初期値指定可 |
 
 コマンド成功は**要求の受理**。送出開始・停止完了は `state`, `current`, `pending`, `sender_pid` で確認してください。失敗理由は `recent_failures` に残ります。
+
+## 先読みの切替と診断ログ
+
+先読みあり（既定）は先頭と次の1件、`serve --no-prefetch` は先頭だけを準備します。dry-run / live 共通の起動オプションです。`status` の `prefetch` で確認し、戻すにはオプションなしで起動し直してください。**無効でも `add` は可能**。次曲は `queued` のまま待ち、現曲の終了・スキップ後に取得・正規化するため、stream では曲間の黒画面・無音が長くなり得ます。取得制限、送信解像度、PTS、バッファの設定は変えません。
+
+```sh
+# テレビ不要の自動比較（Bash、jq、Go、FFmpeg/ffprobe）。既存デーモンとは別の一時 XDG 環境
+scripts/check-prefetch.sh
+# 手動で試す場合は「まずドライラン」の端末 A の起動コマンドだけを変更
+bin/rollcue serve --dry-run --no-prefetch
+```
+
+スクリプトは一時ビルドと同じ合成動画2曲を使い、両条件の `status`、準備順、音声・映像の計測、セッション数を検査します。時系列を端末に表示して一時ファイルを削除します。通常の `serve` は次のファイルに自動で追記します（標準出力のリダイレクト不要）。
+
+```sh
+log="${XDG_DATA_HOME:-$HOME/.local/share}/rollcue/diagnostics.jsonl"
+tail -n 10 -F "$log"                 # 監視。Ctrl-C で購読のみ終了
+# 後で確認：イベントと本編のサンプル。列は時刻、種別、セッション、曲、先読み、経路、
+# 結果、映像目標 kbps、映像/音声の遅れ、最大出力間隔、最大書込待ち（時間は ms）
+jq -r 'select(.event!="pace" or .track) | [.time,.event,.session,.track,.ahead,.route,
+  .result,.target_kbps,.video.lag_ms,.audio.lag_ms,.max_gap_ms,.max_write_ms] | @tsv' "$log"
+```
+
+JSON Lines、`time` は送出ホストの RFC 3339 時刻（時差込み）。ファイルは 0600、4 MiB で `.1` に退避し前世代のみ保持します。ローテーションをまたぐ場合は `.1` → 本体の順で読みます。記録が追いつかなければ再生を優先し、`dropped` に欠落件数を表示。書込失敗時は標準エラーに警告して記録を止めます。診断ログにはタイトル、URL、パス、IP、機器 ID、認証情報、子プロセスの生ログやエラー文を保存しません。**通常の `status` や `state.json` はタイトル等を含むため共有しないでください。**
+
+| `event` | 見方 |
+|---|---|
+| `daemon_start` / `daemon_end` | 起動時に `prefetch` を記録。`dry_run:true` はオフライン。`session` と `track` は起動ごとの通番で、`track` はキューの `id` と同じ |
+| `session_start` / `session_end` | 送信器の起動・解放（dry-run は模擬）。`mode` は開始時の方式。テレビ側の接続成功・表示時刻ではない |
+| `download_*` / `stage_*` / `normalize_*` | YouTube 取得（再試行込み）／ライブラリからのコピー／検査・正規化。`_start` と `_end` が区間、`ahead:true` は準備開始時に次曲だったもの。`normalize_route` は試した経路 `copy`（無変換検査）・`vaapi`・`cpu`。フォールバック時は複数回出る |
+| `track_*` / `fill_*` | 本編／黒無音の送出開始・終了。準備・送出の `result` は `ok` / `error` / `canceled`。次曲への切替で黒無音を止めた場合も `canceled` |
+| `bitrate` | Doubletake の `[CAPTURE]` から初期値と変更時の **映像目標** `target_kbps`（変更前 `previous_kbps`）のみ抽出。dry-run や未対応の書式では出ない。値がない状態を 0 kbps と扱わない |
+| `pace` | 約1秒ごとと各送出終了時の集計。`window_ms` は区間長、`ts_kbps` は FFmpeg から中継した TS のレート。**どちらの kbps も無線の実測値ではない**。曲番号なしは黒無音。live の per-track は TS 中継がなく対象外 |
+
+`video` / `audio` の `pts_ms` は中継済みの最新 PTS、`lag_ms` は本編・黒無音ごとに各ストリームの最初の PTS を起点とした **単調時計の経過 − PTS の進み**。正なら供給が遅れ気味、負なら先行。最初の PTS までは該当欄なし。フレーム間隔程度の揺れや短い最終区間だけで判断せず、増加が続くかを見ます。`max_gap_ms` は TS 書込完了の最大間隔（起動待ち・進行中の空白を含む）、`max_write_ms` は中継先への最大書込待ち。これらはテレビの再生遅延や音切れ回数ではありません。
+
+### 実機での先読み A/B 比較（本人在宅・Jolly 立ち会い時のみ）
+
+1. `make build` 後、他の送信や旧デーモンと重複させない。比較する現曲・次曲、投入順、次曲を追加する現曲内の秒数を決める。まず同じローカル2曲で、無線の取得競合を調べる場合のみ別の組として許可済みの同じ有限長 YouTube 動画を次曲にする。
+2. A は `bin/rollcue serve --live`、B は `bin/rollcue serve --live --no-prefetch`。**同時には起動しない**。それぞれ別端末で `bin/rollcue status` の `dry_run:false`、`mode:stream`、空キュー、`sessions:0`、`prefetch`（A=true / B=false）を確認。予期しない PIN・認証異常なら直ちに `stop` して終了、再ペアリングしない。
+3. `bin/rollcue play FILE1` → 決めた秒に `bin/rollcue add FILE2`。同じ区間を自然再生し、「今」と感じたホスト時刻（`date -Ins`）、音のみ／映像のみ／両方、曲頭・曲中・境界を控える。各回 `bin/rollcue stop` → `status` で停止確認 → デーモンを Ctrl-C で終了。ログの `daemon_start` ～ `daemon_end` を条件別に確認する。
+4. A で次曲の `ahead:true` が現曲と重なり、B では `track_end` 後に準備が始まることを確認。**同一区間の体感途切れ回数**を第一に、取得中・正規化中・それ以外で目標変更や遅れが重なるか比較する。`fill` の待ち時間と曲境界の乱れは別集計。可能なら順序を逆にして再確認し、目標レート低下だけで原因を断定しない。
 
 ## 設定と配置
 
@@ -95,7 +137,7 @@ journalctl --user -u rollcue
 
 回帰試験には、6回の送出失敗後の打ち切りとモード復帰、置換後に完了した準備結果の解放、PTS の周回、音声のみ素材の黒映像補完・互換 MP4 の無変換経路も含みます。長時間ハングした per-track 送信器は素材尺＋90秒で打ち切ります。
 
-### 後日の実機チェック（本人立ち会い限定・未実施）
+### その他の実機チェック（本人立ち会い限定）
 
 1. テレビを使える時間帯に他の送信を終了。短いローカル素材2本を用意してまず dry-run で試す。必要なら資格情報ファイルのチェックサムを手元だけで控える。unit と手動デーモンを重複させない。
 2. dry-run を終了し、非公開設定を確認して `rollcue serve --live`。別端末の `rollcue status` で `dry_run:false`・空キュー・`sessions:0` を確認。ここでは画面変化がないこと。ロック中なら意図して `lock off`。
